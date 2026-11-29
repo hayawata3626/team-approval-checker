@@ -9,6 +9,12 @@ inputs:
   github-token:
     description: 'GitHub token'
     required: true
+  ignore-stale-approvals:
+    description:
+      'Do not count approvals of commits other than the head commit of the pull
+      request'
+    required: false
+    default: 'false'
 
 outputs:
   approved:

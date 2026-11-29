@@ -56,20 +56,24 @@ export function parseConditions(input: string): Condition[] {
  * approval. Each reviewer is counted once, and a later request for changes
  * or a dismissal cancels an earlier approval.
  * @param reviews All reviews of the pull request.
+ * @param headSha If given, approvals of other commits are not counted.
  * @returns The logins of the approvers.
  */
-export function getApprovers(reviews: Review[]): Set<string> {
-  const latestStates = new Map<string, string>()
+export function getApprovers(reviews: Review[], headSha?: string): Set<string> {
+  const latestReviews = new Map<string, Review>()
 
   for (const review of [...reviews].sort((a, b) => a.id - b.id)) {
     if (review.user && DECISIVE_REVIEW_STATES.has(review.state)) {
-      latestStates.set(review.user.login, review.state)
+      latestReviews.set(review.user.login, review)
     }
   }
 
   const approvers = new Set<string>()
-  for (const [login, state] of latestStates) {
-    if (state === 'APPROVED') {
+  for (const [login, review] of latestReviews) {
+    if (
+      review.state === 'APPROVED' &&
+      (headSha === undefined || review.commit_id === headSha)
+    ) {
       approvers.add(login)
     }
   }
@@ -126,10 +130,20 @@ export async function run(): Promise<void> {
     const repo: string = github.context.repo.repo
     const pullNumber = github.context.payload.pull_request?.number
     const GITHUB_TOKEN: string = core.getInput('github-token')
+    const ignoreStaleApprovals = core.getBooleanInput('ignore-stale-approvals')
 
     if (typeof pullNumber !== 'number') {
       core.setFailed('This action must run on a pull request event.')
       return
+    }
+
+    let headSha: string | undefined
+    if (ignoreStaleApprovals) {
+      headSha = github.context.payload.pull_request?.head?.sha
+      if (typeof headSha !== 'string') {
+        core.setFailed('Cannot get the head commit of the pull request.')
+        return
+      }
     }
 
     const octokit = github.getOctokit(GITHUB_TOKEN)
@@ -139,7 +153,7 @@ export async function run(): Promise<void> {
       { owner, repo, pull_number: pullNumber, per_page: 100 }
     )
 
-    const approvers = getApprovers(allReviews)
+    const approvers = getApprovers(allReviews, headSha)
 
     const results: TeamResult[] = await Promise.all(
       conditions.map(async c => {

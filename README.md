@@ -23,6 +23,16 @@ token with the following permissions:
 | Organization: Members     | Read-only | Listing the members of teams |
 | Repository: Pull requests | Read-only | Listing the reviews of a PR  |
 
+### `ignore-stale-approvals`
+
+**Optional**: Set to `true` to count only the approvals of the head commit of
+the pull request. An approval stops counting when a new commit is pushed, until
+the reviewer approves again. The default is `false`, which counts approvals of
+any commit.
+
+The commit is compared by SHA, so an approval also stops counting after a rebase
+or a force push that does not change the files.
+
 ## Outputs
 
 ### `approved`

@@ -16509,6 +16509,32 @@ function getInput(name, options) {
 	return val.trim();
 }
 /**
+* Gets the input value of the boolean type in the YAML 1.2 "core schema" specification.
+* Support boolean input list: `true | True | TRUE | false | False | FALSE` .
+* The return value is also in boolean type.
+* ref: https://yaml.org/spec/1.2/spec.html#id2804923
+*
+* @param     name     name of the input to get
+* @param     options  optional. See InputOptions.
+* @returns   boolean
+*/
+function getBooleanInput(name, options) {
+	const trueValue = [
+		"true",
+		"True",
+		"TRUE"
+	];
+	const falseValue = [
+		"false",
+		"False",
+		"FALSE"
+	];
+	const val = getInput(name, options);
+	if (trueValue.includes(val)) return true;
+	if (falseValue.includes(val)) return false;
+	throw new TypeError(`Input does not meet YAML 1.2 "Core Schema" specification: ${name}\nSupport boolean input list: \`true | True | TRUE | false | False | FALSE\``);
+}
+/**
 * Sets the value of an output.
 *
 * @param     name     name of the output to set
@@ -20058,13 +20084,14 @@ function parseConditions(input) {
 * approval. Each reviewer is counted once, and a later request for changes
 * or a dismissal cancels an earlier approval.
 * @param reviews All reviews of the pull request.
+* @param headSha If given, approvals of other commits are not counted.
 * @returns The logins of the approvers.
 */
-function getApprovers(reviews) {
-	const latestStates = /* @__PURE__ */ new Map();
-	for (const review of [...reviews].sort((a, b) => a.id - b.id)) if (review.user && DECISIVE_REVIEW_STATES.has(review.state)) latestStates.set(review.user.login, review.state);
+function getApprovers(reviews, headSha) {
+	const latestReviews = /* @__PURE__ */ new Map();
+	for (const review of [...reviews].sort((a, b) => a.id - b.id)) if (review.user && DECISIVE_REVIEW_STATES.has(review.state)) latestReviews.set(review.user.login, review);
 	const approvers = /* @__PURE__ */ new Set();
-	for (const [login, state] of latestStates) if (state === "APPROVED") approvers.add(login);
+	for (const [login, review] of latestReviews) if (review.state === "APPROVED" && (headSha === void 0 || review.commit_id === headSha)) approvers.add(login);
 	return approvers;
 }
 /**
@@ -20120,9 +20147,18 @@ async function run() {
 		const repo = context.repo.repo;
 		const pullNumber = context.payload.pull_request?.number;
 		const GITHUB_TOKEN = getInput("github-token");
+		const ignoreStaleApprovals = getBooleanInput("ignore-stale-approvals");
 		if (typeof pullNumber !== "number") {
 			setFailed("This action must run on a pull request event.");
 			return;
+		}
+		let headSha;
+		if (ignoreStaleApprovals) {
+			headSha = context.payload.pull_request?.head?.sha;
+			if (typeof headSha !== "string") {
+				setFailed("Cannot get the head commit of the pull request.");
+				return;
+			}
 		}
 		const octokit = getOctokit(GITHUB_TOKEN);
 		const allReviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
@@ -20131,7 +20167,7 @@ async function run() {
 			pull_number: pullNumber,
 			per_page: 100
 		});
-		const approvers = getApprovers(allReviews);
+		const approvers = getApprovers(allReviews, headSha);
 		const results = await Promise.all(conditions.map(async (c) => {
 			const teamApprovers = (allReviews.length === 0 ? [] : await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
 				org: owner,

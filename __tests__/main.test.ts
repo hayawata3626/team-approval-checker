@@ -16,6 +16,7 @@ import nock from 'nock'
 const getInput = vi.fn<typeof import('@actions/core').getInput>()
 const setFailed = vi.fn<typeof import('@actions/core').setFailed>()
 const setOutput = vi.fn<typeof import('@actions/core').setOutput>()
+const getBooleanInput = vi.fn<typeof import('@actions/core').getBooleanInput>()
 
 const context = {
   repo: {
@@ -24,9 +25,10 @@ const context = {
   },
   payload: {
     pull_request: {
-      number: 1
+      number: 1,
+      head: { sha: 'head' }
     }
-  } as { pull_request?: { number: number } }
+  } as { pull_request?: { number: number; head?: { sha: string } } }
 }
 
 // `@actions/github` sends requests with undici's own `fetch`, which nock does
@@ -35,7 +37,13 @@ const { getOctokit } = await import('@actions/github')
 // Write the job summary to a temporary file with the real implementation.
 const { summary } = await import('@actions/core')
 
-vi.doMock('@actions/core', () => ({ getInput, setFailed, setOutput, summary }))
+vi.doMock('@actions/core', () => ({
+  getInput,
+  getBooleanInput,
+  setFailed,
+  setOutput,
+  summary
+}))
 vi.doMock('@actions/github', () => ({
   context,
   getOctokit: (token: string) => getOctokit(token, { request: { fetch } })
@@ -46,7 +54,8 @@ const { run, getApprovers, parseConditions } = await import('../src/main.js')
 const NOT_APPROVED =
   'The pull request is not approved based on the specified conditions.'
 
-type ReviewFixture = [state: string, login: string]
+// The commit of a review is the head of the pull request unless it is given.
+type ReviewFixture = [state: string, login: string, commitId?: string]
 
 function mockReviews(reviews: ReviewFixture[]): void {
   nock('https://api.github.com')
@@ -54,9 +63,10 @@ function mockReviews(reviews: ReviewFixture[]): void {
     .query({ per_page: 100 })
     .reply(
       200,
-      reviews.map(([state, login], index) => ({
+      reviews.map(([state, login, commitId = 'head'], index) => ({
         id: index + 1,
         state,
+        commit_id: commitId,
         user: { login }
       }))
     )
@@ -72,9 +82,12 @@ function mockTeam(team: string, logins: string[]): void {
     )
 }
 
-function mockInputs(conditions: string): void {
+function mockInputs(conditions: string, ignoreStaleApprovals = false): void {
   getInput.mockImplementation(name =>
     name === 'conditions' ? conditions : 'GITHUB_TOKEN'
+  )
+  getBooleanInput.mockImplementation(
+    name => name === 'ignore-stale-approvals' && ignoreStaleApprovals
   )
 }
 
@@ -102,7 +115,7 @@ beforeEach(() => {
 
 afterEach(() => {
   nock.cleanAll()
-  context.payload = { pull_request: { number: 1 } }
+  context.payload = { pull_request: { number: 1, head: { sha: 'head' } } }
 })
 
 afterAll(() => {
@@ -276,6 +289,44 @@ describe('run function', () => {
     )
   })
 
+  it('should count approvals of older commits by default', async () => {
+    mockReviews([['APPROVED', 'user1', 'old']])
+    mockTeam('team1', ['user1'])
+    mockInputs('[{"team": "team1", "minimumCount": 1}]')
+
+    await run()
+
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  it('should not count approvals of older commits with ignore-stale-approvals', async () => {
+    mockReviews([
+      ['APPROVED', 'user1', 'old'],
+      ['APPROVED', 'user2', 'old'],
+      ['APPROVED', 'user2']
+    ])
+    mockTeam('team1', ['user1', 'user2'])
+    mockInputs('[{"team": "team1", "minimumCount": 2}]', true)
+
+    await run()
+
+    expect(setFailed).toHaveBeenCalledWith(NOT_APPROVED)
+    expect(JSON.parse(outputs().results as string)).toEqual([
+      expect.objectContaining({ actualCount: 1, approvers: ['user2'] })
+    ])
+  })
+
+  it('should fail with ignore-stale-approvals if the head commit is unknown', async () => {
+    context.payload = { pull_request: { number: 1 } }
+    mockInputs('[{"team": "team1", "minimumCount": 1}]', true)
+
+    await run()
+
+    expect(setFailed).toHaveBeenCalledWith(
+      'Cannot get the head commit of the pull request.'
+    )
+  })
+
   it('should fail if conditions is an empty array', async () => {
     mockInputs('[]')
 
@@ -316,10 +367,12 @@ describe('getApprovers', () => {
   const review = (
     id: number,
     state: string,
-    login: string | null
+    login: string | null,
+    commitId = 'head'
   ): Parameters<typeof getApprovers>[0][number] => ({
     id,
     state,
+    commit_id: commitId,
     user: login === null ? null : { login }
   })
 
@@ -335,6 +388,21 @@ describe('getApprovers', () => {
     ])
 
     expect([...approvers].sort()).toEqual(['user1', 'user3'])
+  })
+
+  it('should only count approvals of the head commit if it is given', () => {
+    const approvers = getApprovers(
+      [
+        review(1, 'APPROVED', 'user1', 'old'),
+        review(2, 'APPROVED', 'user2', 'old'),
+        review(3, 'APPROVED', 'user2', 'head'),
+        review(4, 'APPROVED', 'user3', 'head'),
+        review(5, 'COMMENTED', 'user3', 'new')
+      ],
+      'head'
+    )
+
+    expect([...approvers].sort()).toEqual(['user2', 'user3'])
   })
 
   it('should not depend on the order of the API response', () => {

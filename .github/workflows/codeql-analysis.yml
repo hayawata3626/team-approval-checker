@@ -19,16 +19,8 @@ jobs:
     runs-on: ubuntu-latest
 
     permissions:
-      actions: read
-      checks: write
       contents: read
       security-events: write
-
-    strategy:
-      fail-fast: false
-      matrix:
-        language:
-          - TypeScript
 
     steps:
       - name: Checkout
@@ -41,12 +33,9 @@ jobs:
         id: initialize
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          languages: ${{ matrix.language }}
+          languages: javascript-typescript
+          build-mode: none
           source-root: src
-
-      - name: Autobuild
-        id: autobuild
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
       - name: Perform CodeQL Analysis
         id: analyze

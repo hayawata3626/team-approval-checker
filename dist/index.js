@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import * as os from "os";
 import os$1, { EOL } from "os";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import { constants, existsSync, promises, readFileSync } from "fs";
 import "path";
@@ -128,6 +129,20 @@ function escapeData(s) {
 }
 function escapeProperty(s) {
 	return toCommandValue(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+// node_modules/@actions/core/lib/file-command.js
+function issueFileCommand(command, message) {
+	const filePath = process.env[`GITHUB_${command}`];
+	if (!filePath) throw new Error(`Unable to find environment variable for file command ${command}`);
+	if (!fs.existsSync(filePath)) throw new Error(`Missing file at path: ${filePath}`);
+	fs.appendFileSync(filePath, `${toCommandValue(message)}${os.EOL}`, { encoding: "utf8" });
+}
+function prepareKeyValueMessage(key, value) {
+	const delimiter = `ghadelimiter_${crypto.randomUUID()}`;
+	const convertedValue = toCommandValue(value);
+	if (key.includes(delimiter)) throw new Error(`Unexpected input: name should not contain the delimiter "${delimiter}"`);
+	if (convertedValue.includes(delimiter)) throw new Error(`Unexpected input: value should not contain the delimiter "${delimiter}"`);
+	return `${key}<<${delimiter}${os.EOL}${convertedValue}${os.EOL}${delimiter}`;
 }
 // node_modules/tunnel/lib/tunnel.js
 var require_tunnel$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
@@ -16455,7 +16470,7 @@ var Summary = class {
 		return this.addRaw(element).addEOL();
 	}
 };
-new Summary();
+const summary = new Summary();
 const { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm, rmdir, stat, symlink, unlink } = fs.promises;
 process.platform;
 fs.constants.O_RDONLY;
@@ -16492,6 +16507,17 @@ function getInput(name, options) {
 	if (options && options.required && !val) throw new Error(`Input required and not supplied: ${name}`);
 	if (options && options.trimWhitespace === false) return val;
 	return val.trim();
+}
+/**
+* Sets the value of an output.
+*
+* @param     name     name of the output to set
+* @param     value    value to store. Non-string values will be converted to a string via JSON.stringify
+*/
+function setOutput(name, value) {
+	if (process.env["GITHUB_OUTPUT"] || "") return issueFileCommand("OUTPUT", prepareKeyValueMessage(name, value));
+	process.stdout.write(os.EOL);
+	issueCommand("set-output", { name }, toCommandValue(value));
 }
 /**
 * Sets the action status to failed.
@@ -20042,6 +20068,48 @@ function getApprovers(reviews) {
 	return approvers;
 }
 /**
+* Escapes the characters that have a special meaning in HTML.
+* @param text The text to escape.
+* @returns The escaped text.
+*/
+function escapeHtml(text) {
+	return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+}
+/**
+* Writes the result of each team as a table to the job summary.
+* @param results The result of each team.
+*/
+async function writeSummary(results) {
+	await summary.addHeading("Team approvals", 2).addTable([[
+		{
+			data: "Team",
+			header: true
+		},
+		{
+			data: "Required",
+			header: true
+		},
+		{
+			data: "Approved",
+			header: true
+		},
+		{
+			data: "Approvers",
+			header: true
+		},
+		{
+			data: "Result",
+			header: true
+		}
+	], ...results.map((result) => [
+		escapeHtml(result.team),
+		String(result.minimumCount),
+		String(result.actualCount),
+		result.approvers.length > 0 ? result.approvers.join(", ") : "-",
+		result.passed ? "Passed" : "Failed"
+	])]).write();
+}
+/**
 * The main function for the action.
 * @returns {Promise<void>} Resolves when the action is complete.
 */
@@ -20063,24 +20131,27 @@ async function run() {
 			pull_number: pullNumber,
 			per_page: 100
 		});
-		if (allReviews.length === 0) {
-			setFailed("There are no reviews for this pull request yet.");
-			return;
-		}
 		const approvers = getApprovers(allReviews);
-		if (!(await Promise.all(conditions.map(async (c) => {
-			const members = await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
+		const results = await Promise.all(conditions.map(async (c) => {
+			const teamApprovers = (allReviews.length === 0 ? [] : await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
 				org: owner,
 				team_slug: c.team,
 				per_page: 100
-			});
+			})).map((member) => member.login).filter((login) => approvers.has(login)).sort();
 			return {
 				team: c.team,
 				minimumCount: c.minimumCount,
-				members,
-				actualCount: members.filter((member) => approvers.has(member.login)).length
+				actualCount: teamApprovers.length,
+				approvers: teamApprovers,
+				passed: teamApprovers.length >= c.minimumCount
 			};
-		}))).every((conditionResult) => conditionResult.actualCount >= conditionResult.minimumCount)) setFailed("The pull request is not approved based on the specified conditions.");
+		}));
+		const approved = results.every((result) => result.passed);
+		setOutput("approved", String(approved));
+		setOutput("results", JSON.stringify(results));
+		await writeSummary(results);
+		if (allReviews.length === 0) setFailed("There are no reviews for this pull request yet.");
+		else if (!approved) setFailed("The pull request is not approved based on the specified conditions.");
 	} catch (error) {
 		setFailed(error instanceof Error ? error.message : String(error));
 	}

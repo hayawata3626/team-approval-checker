@@ -2,15 +2,20 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
   vi
 } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import nock from 'nock'
 
 const getInput = vi.fn<typeof import('@actions/core').getInput>()
 const setFailed = vi.fn<typeof import('@actions/core').setFailed>()
+const setOutput = vi.fn<typeof import('@actions/core').setOutput>()
 
 const context = {
   repo: {
@@ -27,8 +32,10 @@ const context = {
 // `@actions/github` sends requests with undici's own `fetch`, which nock does
 // not intercept. Use the global `fetch` so that nock can mock the API.
 const { getOctokit } = await import('@actions/github')
+// Write the job summary to a temporary file with the real implementation.
+const { summary } = await import('@actions/core')
 
-vi.doMock('@actions/core', () => ({ getInput, setFailed }))
+vi.doMock('@actions/core', () => ({ getInput, setFailed, setOutput, summary }))
 vi.doMock('@actions/github', () => ({
   context,
   getOctokit: (token: string) => getOctokit(token, { request: { fetch } })
@@ -71,8 +78,26 @@ function mockInputs(conditions: string): void {
   )
 }
 
+function outputs(): Record<string, unknown> {
+  return Object.fromEntries(setOutput.mock.calls)
+}
+
+let summaryDir: string
+let summaryFile: string
+
+function readSummary(): string {
+  return fs.readFileSync(summaryFile, 'utf-8')
+}
+
 beforeAll(() => {
   nock.disableNetConnect()
+  summaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'summary-'))
+  summaryFile = path.join(summaryDir, 'step-summary.md')
+  vi.stubEnv('GITHUB_STEP_SUMMARY', summaryFile)
+})
+
+beforeEach(() => {
+  fs.writeFileSync(summaryFile, '')
 })
 
 afterEach(() => {
@@ -82,6 +107,8 @@ afterEach(() => {
 
 afterAll(() => {
   nock.enableNetConnect()
+  vi.unstubAllEnvs()
+  fs.rmSync(summaryDir, { recursive: true, force: true })
 })
 
 describe('run function', () => {
@@ -169,6 +196,86 @@ describe('run function', () => {
     expect(setFailed).not.toHaveBeenCalled()
   })
 
+  it('should set the outputs and write the job summary', async () => {
+    mockReviews([
+      ['APPROVED', 'user2'],
+      ['APPROVED', 'user1'],
+      ['APPROVED', 'outsider'],
+      ['APPROVED', 'user3']
+    ])
+    mockTeam('team1', ['user1', 'user2', 'user9'])
+    mockTeam('team2', ['user3', 'user4'])
+    mockInputs(
+      '[{"team": "team1", "minimumCount": 2}, {"team": "team2", "minimumCount": 2}]'
+    )
+
+    await run()
+
+    expect(setFailed).toHaveBeenCalledWith(NOT_APPROVED)
+    expect(outputs()).toEqual({
+      approved: 'false',
+      results: JSON.stringify([
+        {
+          team: 'team1',
+          minimumCount: 2,
+          actualCount: 2,
+          approvers: ['user1', 'user2'],
+          passed: true
+        },
+        {
+          team: 'team2',
+          minimumCount: 2,
+          actualCount: 1,
+          approvers: ['user3'],
+          passed: false
+        }
+      ])
+    })
+    expect(readSummary()).toBe(
+      '<h2>Team approvals</h2>\n' +
+        '<table><tr><th>Team</th><th>Required</th><th>Approved</th><th>Approvers</th><th>Result</th></tr>' +
+        '<tr><td>team1</td><td>2</td><td>2</td><td>user1, user2</td><td>Passed</td></tr>' +
+        '<tr><td>team2</td><td>2</td><td>1</td><td>user3</td><td>Failed</td></tr></table>\n'
+    )
+  })
+
+  it('should set approved to true when all conditions pass', async () => {
+    mockReviews([['APPROVED', 'user1']])
+    mockTeam('team1', ['user1'])
+    mockInputs('[{"team": "team1", "minimumCount": 1}]')
+
+    await run()
+
+    expect(setFailed).not.toHaveBeenCalled()
+    expect(outputs()).toMatchObject({ approved: 'true' })
+  })
+
+  it('should report zero approvals when there are no reviews', async () => {
+    mockReviews([])
+    mockInputs('[{"team": "<team1>", "minimumCount": 1}]')
+
+    await run()
+
+    expect(setFailed).toHaveBeenCalledWith(
+      'There are no reviews for this pull request yet.'
+    )
+    expect(outputs()).toEqual({
+      approved: 'false',
+      results: JSON.stringify([
+        {
+          team: '<team1>',
+          minimumCount: 1,
+          actualCount: 0,
+          approvers: [],
+          passed: false
+        }
+      ])
+    })
+    expect(readSummary()).toContain(
+      '<tr><td>&lt;team1&gt;</td><td>1</td><td>0</td><td>-</td><td>Failed</td></tr>'
+    )
+  })
+
   it('should fail if conditions is an empty array', async () => {
     mockInputs('[]')
 
@@ -201,6 +308,7 @@ describe('run function', () => {
     await run()
 
     expect(setFailed).toHaveBeenCalledWith(expect.stringContaining('Not Found'))
+    expect(setOutput).not.toHaveBeenCalled()
   })
 })
 

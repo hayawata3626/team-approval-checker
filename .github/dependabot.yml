@@ -2,20 +2,34 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    labels:
-      - dependabot
-      - actions
     schedule:
-      interval: daily
+      interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: npm
     directory: /
-    labels:
-      - dependabot
-      - npm
     schedule:
-      interval: daily
+      interval: weekly
     cooldown:
       default-days: 7
+    ignore:
+      # Keep the Node.js types on the version that the action runs on
+      # (`runs.using: node24` in action.yml).
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+    groups:
+      npm:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch

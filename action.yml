@@ -10,6 +10,14 @@ inputs:
     description: 'GitHub token'
     required: true
 
+outputs:
+  approved:
+    description: '`true` if all conditions are met, otherwise `false`'
+  results:
+    description:
+      'JSON array of the result of each condition: `team`, `minimumCount`,
+      `actualCount`, `approvers` and `passed`'
+
 runs:
   using: node24
   main: dist/index.js

@@ -7,11 +7,12 @@ type Condition = {
   minimumCount: number
 }
 
-type TeamApprovalStatus = {
+export type TeamResult = {
   team: string
-  members: Member[]
   minimumCount: number
   actualCount: number
+  approvers: string[]
+  passed: boolean
 }
 
 // Review states that replace a reviewer's previous decision. `COMMENTED`
@@ -76,6 +77,45 @@ export function getApprovers(reviews: Review[]): Set<string> {
 }
 
 /**
+ * Escapes the characters that have a special meaning in HTML.
+ * @param text The text to escape.
+ * @returns The escaped text.
+ */
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+/**
+ * Writes the result of each team as a table to the job summary.
+ * @param results The result of each team.
+ */
+async function writeSummary(results: TeamResult[]): Promise<void> {
+  await core.summary
+    .addHeading('Team approvals', 2)
+    .addTable([
+      [
+        { data: 'Team', header: true },
+        { data: 'Required', header: true },
+        { data: 'Approved', header: true },
+        { data: 'Approvers', header: true },
+        { data: 'Result', header: true }
+      ],
+      ...results.map(result => [
+        escapeHtml(result.team),
+        String(result.minimumCount),
+        String(result.actualCount),
+        result.approvers.length > 0 ? result.approvers.join(', ') : '-',
+        result.passed ? 'Passed' : 'Failed'
+      ])
+    ])
+    .write()
+}
+
+/**
  * The main function for the action.
  * @returns {Promise<void>} Resolves when the action is complete.
  */
@@ -99,36 +139,42 @@ export async function run(): Promise<void> {
       { owner, repo, pull_number: pullNumber, per_page: 100 }
     )
 
-    if (allReviews.length === 0) {
-      core.setFailed('There are no reviews for this pull request yet.')
-      return
-    }
-
     const approvers = getApprovers(allReviews)
 
-    const teamApprovalStatus: TeamApprovalStatus[] = await Promise.all(
+    const results: TeamResult[] = await Promise.all(
       conditions.map(async c => {
-        const members: Member[] = await octokit.paginate(
-          octokit.rest.teams.listMembersInOrg,
-          { org: owner, team_slug: c.team, per_page: 100 }
-        )
+        // Without reviews, no member can have approved.
+        const members: Member[] =
+          allReviews.length === 0
+            ? []
+            : await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
+                org: owner,
+                team_slug: c.team,
+                per_page: 100
+              })
+        const teamApprovers = members
+          .map(member => member.login)
+          .filter(login => approvers.has(login))
+          .sort()
 
         return {
           team: c.team,
           minimumCount: c.minimumCount,
-          members,
-          actualCount: members.filter(member => approvers.has(member.login))
-            .length
+          actualCount: teamApprovers.length,
+          approvers: teamApprovers,
+          passed: teamApprovers.length >= c.minimumCount
         }
       })
     )
 
-    const isPassAllConditions = teamApprovalStatus.every(
-      (conditionResult: TeamApprovalStatus) =>
-        conditionResult.actualCount >= conditionResult.minimumCount
-    )
+    const approved = results.every(result => result.passed)
+    core.setOutput('approved', String(approved))
+    core.setOutput('results', JSON.stringify(results))
+    await writeSummary(results)
 
-    if (!isPassAllConditions) {
+    if (allReviews.length === 0) {
+      core.setFailed('There are no reviews for this pull request yet.')
+    } else if (!approved) {
       core.setFailed(
         'The pull request is not approved based on the specified conditions.'
       )

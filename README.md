@@ -23,6 +23,43 @@ token with the following permissions:
 | Organization: Members     | Read-only | Listing the members of teams |
 | Repository: Pull requests | Read-only | Listing the reviews of a PR  |
 
+## Outputs
+
+### `approved`
+
+`true` if all conditions are met, otherwise `false`.
+
+### `results`
+
+A JSON array with the result of each condition, in the same order as
+`conditions`. `approvers` lists the members of the team whose latest review is
+an approval.
+
+```json
+[
+  {
+    "team": "team1",
+    "minimumCount": 2,
+    "actualCount": 1,
+    "approvers": ["user1"],
+    "passed": false
+  }
+]
+```
+
+The outputs are set even when the conditions are not met, so a later step with
+`if: ${{ !cancelled() }}` can read them. They are not set when the action fails
+before it checks the conditions, for example because of an API error.
+
+## Job summary
+
+The action writes a table with the required count, the actual count and the
+approvers of each team to the job summary.
+
+| Team  | Required | Approved | Approvers | Result |
+| ----- | -------- | -------- | --------- | ------ |
+| team1 | 2        | 1        | user1     | Failed |
+
 ## Requirements
 
 Since v2.0.0, this action runs on Node.js 24 (`runs.using: node24`).

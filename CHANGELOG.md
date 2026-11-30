@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.1.0](https://github.com/hayawata3626/team-approval-checker/compare/v2.0.0...v2.1.0) (2026-11-29)
+
+
+### Features
+
+* add an option to ignore approvals of older commits ([50750bb](https://github.com/hayawata3626/team-approval-checker/commit/50750bb908abb904c6651d0e12a1cfc0d9efec11))
+* add an option to ignore approvals of older commits ([e3c0723](https://github.com/hayawata3626/team-approval-checker/commit/e3c07232de72512914215b8b0cef8934184b80d6))
+* report the result of each team in outputs and the job summary ([151a5ab](https://github.com/hayawata3626/team-approval-checker/commit/151a5ab101688f81ae2db46e36d075c1fa767617))
+* report the result of each team in outputs and the job summary ([0648572](https://github.com/hayawata3626/team-approval-checker/commit/064857269dec276a0461993ec7bb8de33ecf9908))
+
 ## [2.0.0](https://github.com/hayawata3626/team-approval-checker/compare/v1.2.2...v2.0.0) (2026-11-28)
 
 
